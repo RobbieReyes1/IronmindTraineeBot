@@ -1,0 +1,11 @@
+# ห้ามขึ้น GitHub
+token.env
+*.env
+.env*
+
+.venv/
+__pycache__/
+.DS_Store
+.vercel
+users.json
+preview/

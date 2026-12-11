@@ -1,0 +1,173 @@
+"""
+bot.py — Cool Trainer: LINE webhook (ขั้นที่ 1: onboarding)
+
+รันบนเครื่อง:
+    uvicorn bot:app --port 8000
+เปิด tunnel ให้ LINE ยิงเข้ามาได้:
+    cloudflared tunnel --url http://localhost:8000
+เอา https://xxxx.trycloudflare.com/callback ไปใส่เป็น Webhook URL ใน LINE Developers
+
+คำสั่งในแชต:
+    เริ่ม / เริ่มใหม่     → ตอบคำถามตั้งค่าใหม่
+    แผนของฉัน          → ดูการ์ดแผน
+    ลบข้อมูล            → ลบข้อมูลทั้งหมด (PDPA)
+    วิธีใช้ / help       → วิธีใช้
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+from urllib.parse import parse_qs
+
+import requests
+from dotenv import load_dotenv
+from fastapi import FastAPI, Header, HTTPException, Request
+
+load_dotenv("token.env")
+
+import onboarding  # noqa: E402  (โหลด env ก่อน เพราะ store อ่าน env ตอน import)
+import store  # noqa: E402
+
+TOKEN = os.environ["LINE_CHANNEL_ACCESS_TOKEN"]
+SECRET = os.environ["LINE_CHANNEL_SECRET"]
+API = "https://api.line.me/v2/bot"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+HELP_TEXT = (
+    "📖 วิธีใช้ Cool Trainer\n"
+    "• \"แผนของฉัน\" → ดูเป้าแคล/โปรตีน และโปรแกรม\n"
+    "• \"เริ่มใหม่\" → ตอบคำถามตั้งค่าใหม่\n"
+    "• \"ลบข้อมูล\" → ลบข้อมูลของคุณทั้งหมด\n"
+    "\n🔜 กำลังมา: การ์ดแผนรายวัน, ถ่ายรูปอาหาร, บันทึกเวท, ถามโค้ช AI"
+)
+
+app = FastAPI()
+
+
+# ---------- LINE API ----------
+def verify_signature(body: bytes, signature: str) -> bool:
+    mac = hmac.new(SECRET.encode(), body, hashlib.sha256).digest()
+    return hmac.compare_digest(base64.b64encode(mac).decode(), signature or "")
+
+
+def send(reply_token: str, to: str, messages: list[dict]) -> None:
+    """ตอบด้วย reply (ไม่นับโควตา) ถ้า reply token หมดอายุค่อย push แทน"""
+    messages = messages[:5]  # LINE รับได้สูงสุด 5 ข้อความต่อครั้ง
+    r = requests.post(f"{API}/message/reply", headers=AUTH,
+                      json={"replyToken": reply_token, "messages": messages}, timeout=15)
+    if r.status_code == 200:
+        return
+    print(f"[reply] {r.status_code} {r.text} → ลอง push แทน")
+    r = requests.post(f"{API}/message/push", headers=AUTH,
+                      json={"to": to, "messages": messages}, timeout=15)
+    if r.status_code != 200:
+        print(f"[push] {r.status_code} {r.text}")
+
+
+def text_msg(text: str) -> dict:
+    return {"type": "text", "text": (text or "").strip()[:5000] or "..."}
+
+
+def confirm_delete() -> dict:
+    return {
+        "type": "template", "altText": "ยืนยันลบข้อมูล",
+        "template": {
+            "type": "confirm",
+            "text": "ลบข้อมูลทั้งหมดของคุณ (โปรไฟล์และแผน)? ย้อนกลับไม่ได้",
+            "actions": [
+                {"type": "postback", "label": "ลบเลย", "data": "del=yes", "displayText": "ลบเลย"},
+                {"type": "postback", "label": "ยกเลิก", "data": "del=no", "displayText": "ยกเลิก"},
+            ],
+        },
+    }
+
+
+# ---------- จัดการข้อความ ----------
+def on_text(user_id: str, text: str) -> list[dict]:
+    t = text.strip()
+    low = t.lower()
+
+    if t in ("เริ่มใหม่", "แก้ไขแผน", "ตั้งค่าใหม่"):
+        return onboarding.start(user_id)
+    if t in ("ลบข้อมูล", "ลบข้อมูลของฉัน"):
+        return [confirm_delete()]
+    if low in ("help", "วิธีใช้", "เมนู"):
+        return [text_msg(HELP_TEXT)]
+    if t in ("แผนของฉัน", "แผน", "ดูแผน"):
+        return onboarding.current(user_id)
+
+    out = onboarding.handle_text(user_id, t)
+    if out is not None:
+        return out
+
+    # onboarding เสร็จแล้ว → ฟีเจอร์ถัดไป (ยังไม่ทำ)
+    return [text_msg("ได้รับข้อความแล้วครับ 🙌\n"
+                     "ระบบถามโค้ช AI กำลังพัฒนาอยู่ พิมพ์ \"วิธีใช้\" เพื่อดูคำสั่งที่ใช้ได้ตอนนี้")]
+
+
+def on_postback(user_id: str, data: str) -> list[dict]:
+    q = parse_qs(data)
+    if "del" in q:
+        if q["del"][0] == "yes":
+            store.delete(user_id)
+            return [text_msg("ลบข้อมูลของคุณเรียบร้อยแล้ว 🗑\nถ้าอยากกลับมาใช้ พิมพ์ \"เริ่ม\" ได้ตลอดครับ")]
+        return [text_msg("ยกเลิกแล้ว ข้อมูลยังอยู่ครบครับ 👍")]
+
+    out = onboarding.handle_postback(user_id, data)
+    return out if out is not None else [text_msg("ปุ่มนี้หมดอายุแล้วครับ")]
+
+
+def on_image(user_id: str) -> list[dict]:
+    rec = store.get(user_id)
+    if not rec or not rec.get("onboarded"):
+        return [text_msg("ตั้งค่าแผนให้เสร็จก่อนนะครับ แล้วค่อยส่งรูปอาหาร 📸")] + onboarding.current(user_id)
+    return [text_msg("ได้รูปแล้วครับ 📸 ระบบประเมินแคลอรี่จากรูปกำลังพัฒนาอยู่ เร็วๆ นี้!")]
+
+
+def handle_event(ev: dict) -> None:
+    src = ev.get("source", {})
+    if src.get("type") != "user":
+        return  # ยังไม่รองรับกลุ่ม
+    user_id = src["userId"]
+    token = ev.get("replyToken", "")
+    etype = ev.get("type")
+
+    if etype == "follow":
+        msgs = onboarding.start(user_id)
+    elif etype == "postback":
+        msgs = on_postback(user_id, ev["postback"]["data"])
+    elif etype == "message":
+        m = ev["message"]
+        if m["type"] == "text":
+            msgs = on_text(user_id, m["text"])
+        elif m["type"] == "image":
+            msgs = on_image(user_id)
+        else:
+            msgs = [text_msg("ตอนนี้รองรับข้อความและรูปภาพครับ 🙏")]
+    else:
+        return
+
+    if msgs and token:
+        send(token, user_id, msgs)
+
+
+# ---------- routes ----------
+@app.get("/")
+def health():
+    return {"ok": True, "bot": "cool-trainer", "store": "redis" if store.USE_REDIS else "file"}
+
+
+@app.post("/callback")
+async def callback(request: Request, x_line_signature: str = Header(default="")):
+    body = await request.body()
+    if not verify_signature(body, x_line_signature):
+        raise HTTPException(status_code=400, detail="bad signature")
+    for ev in json.loads(body).get("events", []):
+        try:
+            handle_event(ev)  # serverless: ทำให้เสร็จก่อนตอบ 200
+        except Exception as e:
+            print(f"[event] error: {e!r}")
+    return "OK"

@@ -1,0 +1,5 @@
+requests
+python-dotenv
+fastapi
+uvicorn
+tzdata  # Windows ต้องใช้ ไม่งั้นหาเขตเวลา Asia/Bangkok ไม่เจอ
