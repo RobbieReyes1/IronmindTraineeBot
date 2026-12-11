@@ -5,7 +5,7 @@ onboarding.py — คำถามตอนสมัคร (state machine)
 postback data รูปแบบ: "ob=<step>&v=<value>"
 
 ลำดับ:
-consent → sex → age → body → goal → exp → place → days → time → health → done
+consent → sex → age (พิมพ์) → body (พิมพ์) → goal → [run ถ้าลดน้ำหนัก] → exp → place → days → time → health → done
 """
 from __future__ import annotations
 
@@ -15,19 +15,18 @@ from urllib.parse import parse_qs
 
 import cards
 import nutrition
+import running
 import store
 
 CONSENT_VERSION = "2026-12-v1"
 
-STEPS = ["sex", "age", "body", "goal", "exp", "place", "days", "time", "health"]
+STEPS = ["sex", "age", "body", "goal", "run", "exp", "place", "days", "time", "health"]
 TOTAL = len(STEPS)
+MIN_AGE = 13
 
 # ---------- ตัวเลือกของแต่ละข้อ ----------
 SEX = [("m", "👨 ชาย"), ("f", "👩 หญิง")]
 
-AGE = [("u18", "ต่ำกว่า 18"), ("18", "18–24"), ("25", "25–34"),
-       ("35", "35–44"), ("45", "45–54"), ("55", "55+")]
-AGE_VALUE = {"u18": 16, "18": 21, "25": 30, "35": 40, "45": 50, "55": 60}
 
 GOAL_LABEL = {
     "lose": "🔥 ลดน้ำหนัก",
@@ -51,8 +50,10 @@ TIME = [("06", "🌅 06:00"), ("07", "🌅 07:00"), ("08", "🌅 08:00"), ("17",
 
 HEALTH = [("none", "✅ ไม่มีเลย"), ("some", "⚠️ มีบางข้อ")]
 
+RUN = list(running.ABILITY_LABEL.items())
+
 LABELS = {
-    "sex": dict(SEX), "age": dict(AGE), "goal": GOAL_LABEL, "exp": dict(EXP),
+    "sex": dict(SEX), "goal": GOAL_LABEL, "run": dict(RUN), "exp": dict(EXP),
     "place": dict(PLACE), "days": dict(DAYS), "time": dict(TIME), "health": dict(HEALTH),
 }
 
@@ -77,18 +78,26 @@ def _text(text: str, quick: dict | None = None) -> dict:
     return msg
 
 
-def _progress(step: str) -> str:
-    return f"({STEPS.index(step) + 1}/{TOTAL})"
+def steps_for(p: dict) -> list[str]:
+    """ข้อ "วิ่งได้นานแค่ไหน" ถามเฉพาะคนที่เลือกลดน้ำหนัก"""
+    if p.get("goal") and p["goal"] != "lose":
+        return [s for s in STEPS if s != "run"]
+    return STEPS
+
+
+def _progress(step: str, p: dict) -> str:
+    steps = steps_for(p)
+    return f"({steps.index(step) + 1}/{len(steps)})"
 
 
 def question(step: str, rec: dict) -> list[dict]:
     """ข้อความคำถามของขั้นนั้นๆ"""
     p = rec["profile"]
-    n = _progress(step)
+    n = _progress(step, p)
     if step == "sex":
         return [_text(f"{n} เพศของคุณ\n(ใช้คำนวณพลังงานที่ร่างกายใช้ต่อวัน)", _qr("sex", SEX))]
     if step == "age":
-        return [_text(f"{n} อายุเท่าไรครับ", _qr("age", AGE))]
+        return [_text(f"{n} อายุเท่าไรครับ\nพิมพ์เป็นตัวเลขได้เลย เช่น  28")]
     if step == "body":
         return [_text(f"{n} พิมพ์ส่วนสูง (ซม.) และน้ำหนัก (กก.)\n"
                       "เว้นวรรคระหว่างกัน เช่น  165 58")]
@@ -96,6 +105,8 @@ def question(step: str, rec: dict) -> list[dict]:
         order = GOAL_ORDER.get(p.get("sex"), GOAL_ORDER["m"])
         return [_text(f"{n} เป้าหมายหลักของคุณคืออะไร",
                       _qr("goal", [(g, GOAL_LABEL[g]) for g in order]))]
+    if step == "run":
+        return [_text(f"{n} ตอนนี้วิ่งต่อเนื่องได้นานแค่ไหน\n(ใช้จัดโปรแกรมวิ่งลดไขมันให้)", _qr("run", RUN))]
     if step == "exp":
         return [_text(f"{n} เคยเล่นเวทมาก่อนไหม", _qr("exp", EXP))]
     if step == "place":
@@ -125,6 +136,15 @@ def welcome() -> list[dict]:
 
 
 # ---------- ตรวจคำตอบที่พิมพ์ ----------
+def parse_age(text: str) -> int | None:
+    """'28', 'อายุ 28 ปี' → 28  (รับ 5–100 ที่เหลือถือว่าพิมพ์ผิด)"""
+    nums = re.findall(r"\d+", text)
+    if len(nums) != 1:
+        return None
+    age = int(nums[0])
+    return age if 5 <= age <= 100 else None
+
+
 def parse_body(text: str) -> tuple[float, float] | None:
     """'165 58', '165/58', 'สูง 165 หนัก 58.5' → (165, 58)  ถ้าสลับกันจะสลับให้"""
     nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text.replace(",", "."))]
@@ -190,12 +210,10 @@ def handle_postback(user_id: str, data: str) -> list[dict] | None:
     p = rec["profile"]
     if step == "sex":
         p["sex"] = value
-    elif step == "age":
-        p["age_group"] = value
-        p["age"] = AGE_VALUE[value]
-        p["minor"] = value == "u18"
     elif step == "goal":
         p["goal"] = value
+    elif step == "run":
+        p["run_ability"] = value
     elif step == "exp":
         p["exp"] = value
     elif step == "place":
@@ -224,6 +242,16 @@ def handle_text(user_id: str, text: str) -> list[dict] | None:
             return handle_postback(user_id, "ob=consent&v=yes")
         return [cards.consent()]
 
+    if step == "age":
+        age = parse_age(text)
+        if age is None:
+            return [_text("ขอเป็นตัวเลขอายุนะครับ เช่น  28")]
+        if age < MIN_AGE:
+            return [_text(f"ขออภัยครับ ตอนนี้ Cool Trainer รองรับอายุ {MIN_AGE} ปีขึ้นไป 🙏")]
+        rec["profile"]["age"] = age
+        rec["profile"]["minor"] = age < 18
+        return _advance(user_id, rec)
+
     if step == "body":
         parsed = parse_body(text)
         if not parsed:
@@ -241,16 +269,20 @@ def current(user_id: str, rec: dict | None = None) -> list[dict]:
     if not rec:
         return start(user_id)
     if rec.get("onboarded"):
-        return [cards.plan_summary(rec)]
+        out = [cards.plan_summary(rec)]
+        if (rec.get("plan") or {}).get("run"):
+            out.append(cards.run_card(rec))
+        return out
     if rec.get("step") == "consent":
         return [cards.consent()]
     return question(rec["step"], rec)
 
 
 def _advance(user_id: str, rec: dict) -> list[dict]:
-    i = STEPS.index(rec["step"])
-    if i + 1 < TOTAL:
-        rec["step"] = STEPS[i + 1]
+    steps = steps_for(rec["profile"])
+    i = steps.index(rec["step"])
+    if i + 1 < len(steps):
+        rec["step"] = steps[i + 1]
         store.save(user_id, rec)
         return question(rec["step"], rec)
     return _finish(user_id, rec)
@@ -264,6 +296,7 @@ def _finish(user_id: str, rec: dict) -> list[dict]:
         "nutrition": t,
         "split": SPLIT[days],
         "weekdays": WEEKDAYS[days],
+        "run": running.build_plan(p, WEEKDAYS[days], t["bmi"]) if p["goal"] == "lose" else None,
         "created": time.time(),
     }
     rec["step"] = "done"
@@ -277,4 +310,6 @@ def _finish(user_id: str, rec: dict) -> list[dict]:
             "ระหว่างนี้ผมจะจัดโปรแกรมแบบเบาและค่อยเป็นค่อยไปให้ "
             "ถ้ามีอาการเจ็บ เวียนหัว หรือแน่นหน้าอก ให้หยุดทันที"))
     out.append(cards.plan_summary(rec))
+    if rec["plan"]["run"]:
+        out.append(cards.run_card(rec))
     return out

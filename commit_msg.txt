@@ -1,1 +1,1 @@
-Add event logging to debug LINE replies
+Week strip colors: weights red, run blue, rest light green

@@ -28,7 +28,9 @@ from fastapi import FastAPI, Header, HTTPException, Request
 
 load_dotenv("token.env")
 
+import cards  # noqa: E402
 import onboarding  # noqa: E402  (โหลด env ก่อน เพราะ store อ่าน env ตอน import)
+import running  # noqa: E402
 import store  # noqa: E402
 
 TOKEN = os.environ["LINE_CHANNEL_ACCESS_TOKEN"]
@@ -39,6 +41,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 HELP_TEXT = (
     "📖 วิธีใช้ Cool Trainer\n"
     "• \"แผนของฉัน\" → ดูเป้าแคล/โปรตีน และโปรแกรม\n"
+    "• \"โปรแกรมวิ่ง\" → ดูโปรแกรมวิ่งลดไขมัน (เป้าหมายลดน้ำหนัก)\n"
     "• \"เริ่มใหม่\" → ตอบคำถามตั้งค่าใหม่\n"
     "• \"ลบข้อมูล\" → ลบข้อมูลของคุณทั้งหมด\n"
     "\n🔜 กำลังมา: การ์ดแผนรายวัน, ถ่ายรูปอาหาร, บันทึกเวท, ถามโค้ช AI"
@@ -101,6 +104,8 @@ def on_text(user_id: str, text: str) -> list[dict]:
         return [text_msg(HELP_TEXT)]
     if t in ("แผนของฉัน", "แผน", "ดูแผน"):
         return onboarding.current(user_id)
+    if t in ("โปรแกรมวิ่ง", "วิ่ง", "แผนวิ่ง"):
+        return run_program(user_id)
 
     out = onboarding.handle_text(user_id, t)
     if out is not None:
@@ -111,8 +116,23 @@ def on_text(user_id: str, text: str) -> list[dict]:
                      "ระบบถามโค้ช AI กำลังพัฒนาอยู่ พิมพ์ \"วิธีใช้\" เพื่อดูคำสั่งที่ใช้ได้ตอนนี้")]
 
 
+def run_program(user_id: str, full: bool = False) -> list[dict]:
+    rec = store.get(user_id)
+    if not rec or not rec.get("onboarded"):
+        return [text_msg("ตั้งค่าแผนให้เสร็จก่อนนะครับ 🙏")] + onboarding.current(user_id)
+    run = (rec.get("plan") or {}).get("run")
+    if not run:
+        return [text_msg("โปรแกรมวิ่งมีให้สำหรับเป้าหมาย \"ลดน้ำหนัก\" ครับ\n"
+                         "ถ้าอยากได้ พิมพ์ \"เริ่มใหม่\" แล้วเลือกเป้าหมายลดน้ำหนัก")]
+    if full:
+        return [text_msg(running.overview_text(run["week"]))]
+    return [cards.run_card(rec)]
+
+
 def on_postback(user_id: str, data: str) -> list[dict]:
     q = parse_qs(data)
+    if "run" in q:
+        return run_program(user_id, full=q["run"][0] == "all")
     if "del" in q:
         if q["del"][0] == "yes":
             store.delete(user_id)
@@ -171,12 +191,45 @@ def health():
     return {"ok": True, "bot": "cool-trainer", "store": "redis" if store.USE_REDIS else "file"}
 
 
+@app.get("/diag")
+def diag():
+    """เช็กว่า access token เป็นของ OA ไหน (ไม่แสดง token) — userId ต้องตรงกับ destination ใน log"""
+    r = requests.get(f"{API}/info", headers=AUTH, timeout=10)
+    if r.status_code != 200:
+        return {"token_ok": False, "status": r.status_code, "detail": r.text[:200]}
+    info = r.json()
+    return {"token_ok": True, "bot_userId": info.get("userId"), "basicId": info.get("basicId"),
+            "displayName": info.get("displayName"), "chatMode": info.get("chatMode")}
+
+
+@app.get("/validate-cards")
+def validate_cards():
+    """ส่งการ์ดตัวอย่างให้ LINE ตรวจรูปแบบ (ไม่ได้ส่งหาใคร) — ใช้เช็กหลังแก้ cards.py"""
+    sample = {
+        "profile": {"sex": "f", "age": 28, "height": 165, "weight": 58, "goal": "lose", "run_ability": "5",
+                    "exp": "lt6", "place": "home_db", "days": 3, "notify_hour": 7, "health_caution": False},
+    }
+    import nutrition  # noqa: PLC0415
+    t = nutrition.targets(sample["profile"])
+    sample["plan"] = {"nutrition": t, "split": "Full body", "weekdays": ["จ", "พ", "ศ"],
+                      "run": running.build_plan(sample["profile"], ["จ", "พ", "ศ"], t["bmi"])}
+    out = {}
+    for name, msg in [("consent", cards.consent()), ("plan_summary", cards.plan_summary(sample)),
+                      ("run_card", cards.run_card(sample))]:
+        r = requests.post(f"{API}/message/validate/reply", headers=AUTH,
+                          json={"messages": [msg]}, timeout=10)
+        out[name] = "ok" if r.status_code == 200 else r.json()
+    return out
+
+
 @app.post("/callback")
 async def callback(request: Request, x_line_signature: str = Header(default="")):
     body = await request.body()
     if not verify_signature(body, x_line_signature):
         raise HTTPException(status_code=400, detail="bad signature")
-    for ev in json.loads(body).get("events", []):
+    payload = json.loads(body)
+    print(f"[callback] destination={payload.get('destination', '')} events={len(payload.get('events', []))}")
+    for ev in payload.get("events", []):
         try:
             handle_event(ev)  # serverless: ทำให้เสร็จก่อนตอบ 200
         except Exception as e:

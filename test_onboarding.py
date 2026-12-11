@@ -23,6 +23,7 @@ os.makedirs(PREVIEW, exist_ok=True)
 
 
 def show(msgs, tag=""):
+    flex_i = 0
     for m in msgs:
         if m["type"] == "text":
             qr = [i["action"]["label"] for i in m.get("quickReply", {}).get("items", [])]
@@ -30,7 +31,8 @@ def show(msgs, tag=""):
             if qr:
                 print("     [" + "] [".join(qr) + "]")
         elif m["type"] == "flex":
-            name = f"{tag or 'card'}.json"
+            flex_i += 1
+            name = f"{tag or 'card'}{'' if flex_i == 1 else '_' + str(flex_i)}.json"
             with open(os.path.join(PREVIEW, name), "w", encoding="utf-8") as f:
                 json.dump(m["contents"], f, ensure_ascii=False, indent=2)
             print(f"  🤖 [Flex: {m['altText']}] → preview/{name}")
@@ -52,13 +54,17 @@ def run(uid, answers, tag):
     return rec
 
 
-def flow(sex, age, body, goal, exp="lt6", place="gym", days="3", hour="07", health="none"):
-    return [
+def flow(sex, age, body, goal, exp="lt6", place="gym", days="3", hour="07", health="none", run="none"):
+    steps = [
         ("pb", "ob=consent&v=yes"),
         ("pb", f"ob=sex&v={sex}"),
-        ("pb", f"ob=age&v={age}"),
+        ("tx", str(age)),
         ("tx", body),
         ("pb", f"ob=goal&v={goal}"),
+    ]
+    if goal == "lose":
+        steps.append(("pb", f"ob=run&v={run}"))
+    return steps + [
         ("pb", f"ob=exp&v={exp}"),
         ("pb", f"ob=place&v={place}"),
         ("pb", f"ob=days&v={days}"),
@@ -74,22 +80,26 @@ if __name__ == "__main__":
     print("\n===== ผู้หญิง ลดน้ำหนัก + พิมพ์ผิด =====")
     show(onboarding.start(uid))
     for kind, val in [("pb", "ob=consent&v=yes"), ("pb", "ob=sex&v=f"), ("tx", "สวัสดี"),
-                      ("pb", "ob=age&v=25"), ("tx", "สูงมาก"), ("tx", "58 165"),
+                      ("tx", "อายุ 10 ขวบ"), ("tx", "อายุ 28 ปี"), ("tx", "สูงมาก"), ("tx", "58 165"),
                       ("pb", "ob=sex&v=m")]:
         print(f"  🙂 {val}")
         show(onboarding.handle_postback(uid, val) if kind == "pb" else onboarding.handle_text(uid, val))
     assert store.get(uid)["profile"]["height"] == 165, "สลับส่วนสูง/น้ำหนักให้อัตโนมัติ"
     assert store.get(uid)["profile"]["sex"] == "f", "ปุ่มเก่าต้องไม่เปลี่ยนค่า"
 
-    f = run(uid, flow("f", "25", "165 58", "lose", place="home_db"), "female_lose")
+    assert store.get(uid)["profile"]["age"] == 28, "อายุพิมพ์เป็นตัวเลข"
+    f = run(uid, flow("f", 28, "165 58", "lose", place="home_db", run="5"), "female_lose")
     print("  ", f["plan"]["nutrition"])
+    print("   run:", f["plan"]["run"])
+    assert f["plan"]["run"]["week"] == 3 and f["plan"]["run"]["days"] == ["อ", "พฤ", "ส"]
 
     # 2) ผู้ชาย ลดไขมัน+สร้างกล้าม
-    m = run("U_test_male", flow("m", "25", "175 82", "recomp", exp="6to24", days="4"), "male_recomp")
+    m = run("U_test_male", flow("m", 30, "175 82", "recomp", exp="6to24", days="4"), "male_recomp")
     print("  ", m["plan"]["nutrition"])
+    assert m["plan"]["run"] is None, "ไม่ใช่ลดน้ำหนัก ไม่ต้องมีโปรแกรมวิ่ง"
 
     # 3) อายุต่ำกว่า 18 + เลือกลดน้ำหนัก → ต้องไม่ลดแคล
-    k = run("U_test_minor", flow("f", "u18", "158 50", "lose"), "minor")
+    k = run("U_test_minor", flow("f", 16, "158 50", "lose"), "minor")
     nk = k["plan"]["nutrition"]
     assert nk["kcal"] >= nk["tdee"] - 10, "เด็กต้องไม่ถูกลดแคล"
     print("  ", nk)
@@ -107,8 +117,9 @@ if __name__ == "__main__":
     print("\n===== ชาย 120 กก. =====\n  ", h)
 
     # 6) มีข้อสุขภาพ
-    c = run("U_test_caution", flow("m", "45", "170 90", "lose", health="some"), "caution")
+    c = run("U_test_caution", flow("m", 45, "170 90", "lose", health="some", run="15"), "caution")
     nc = c["plan"]["nutrition"]
+    assert c["plan"]["run"]["week"] == 5, "วิ่งได้ 15 นาที เริ่มสัปดาห์ 5"
     assert nc["kcal"] >= round(nc["tdee"] * 0.9 / 10) * 10 - 10, nc
     print("  ", nc)
 
@@ -116,5 +127,10 @@ if __name__ == "__main__":
     print("\n===== แก้ไขแผน =====")
     show(onboarding.handle_postback("U_test_male", "ob=restart"))
     assert store.get("U_test_male")["step"] == "sex"
+
+    # 8) น้ำหนักมาก + ยังวิ่งไม่ไหว → เริ่มจากเดินเร็ว
+    b = run("U_test_bmi", flow("f", 35, "160 85", "lose", run="none"), "walk_first")
+    assert b["plan"]["run"]["week"] == 0, b["plan"]["run"]
+    print("   run:", b["plan"]["run"])
 
     print("\n✅ ผ่านทุกเคส")

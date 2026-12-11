@@ -75,9 +75,70 @@ def consent() -> dict:
     }
 
 
+ORANGE = "#EA580C"
+ORANGE_LIGHT = "#FFF7ED"
+GREEN_DARK = "#14532D"
+GREEN_LIGHT = "#DCFCE7"
+GRAY = "#E5E7EB"
+ALL_DAYS = ["จ", "อ", "พ", "พฤ", "ศ", "ส", "อา"]
+
+# สีแถบตาราง 7 วัน
+DAY_WEIGHT = "#DC2626"     # เวท = แดง
+DAY_RUN = "#2563EB"        # วิ่ง/เดิน = น้ำเงิน
+DAY_REST = "#BBF7D0"       # พัก = เขียวอ่อน
+DAY_REST_TEXT = "#166534"
+
+MACRO_COLORS = {"protein": "#2563EB", "carbs": "#F59E0B", "fat": "#EC4899"}
+
+
+def _section(title: str) -> dict:
+    return _t(title, size="sm", weight="bold", color=DARK, margin="xl")
+
+
+def _macro_block(label: str, grams: int, color: str) -> dict:
+    return {"type": "box", "layout": "vertical", "flex": 1, "spacing": "xs", "contents": [
+        {"type": "box", "layout": "horizontal", "spacing": "sm", "contents": [
+            {"type": "box", "layout": "vertical", "width": "8px", "height": "8px",
+             "cornerRadius": "4px", "backgroundColor": color, "offsetTop": "5px", "contents": []},
+            _t(label, size="xs", color=MUTED),
+        ]},
+        _t(f"{grams} g", size="lg", weight="bold", color=DARK),
+    ]}
+
+
+def _macro_bar(t: dict) -> dict:
+    """แถบสัดส่วนพลังงานจากโปรตีน / คาร์บ / ไขมัน"""
+    kc = {"protein": t["protein_g"] * 4, "carbs": t["carbs_g"] * 4, "fat": t["fat_g"] * 9}
+    total = sum(kc.values()) or 1
+    parts = []
+    for k in ("protein", "carbs", "fat"):
+        flex = max(1, round(kc[k] / total * 100))
+        parts.append({"type": "box", "layout": "vertical", "flex": flex, "height": "8px",
+                      "backgroundColor": MACRO_COLORS[k], "contents": []})
+    return {"type": "box", "layout": "horizontal", "cornerRadius": "4px", "margin": "md",
+            "spacing": "xs", "contents": parts}
+
+
+def _week_strip(weight_days: list[str], run_days: list[str]) -> dict:
+    chips = []
+    for d in ALL_DAYS:
+        if d in weight_days:
+            bg, fg, icon = DAY_WEIGHT, "#FFFFFF", "🏋️"
+        elif d in run_days:
+            bg, fg, icon = DAY_RUN, "#FFFFFF", "🏃"
+        else:
+            bg, fg, icon = DAY_REST, DAY_REST_TEXT, "😴"
+        chips.append({"type": "box", "layout": "vertical", "flex": 1, "backgroundColor": bg,
+                      "cornerRadius": "8px", "paddingTop": "6px", "paddingBottom": "6px",
+                      "contents": [_t(d, size="xs", weight="bold", color=fg, align="center"),
+                                   _t(icon, size="xs", align="center")]})
+    return {"type": "box", "layout": "horizontal", "spacing": "xs", "margin": "md", "contents": chips}
+
+
 def plan_summary(rec: dict) -> dict:
     p, plan = rec["profile"], rec["plan"]
     t = plan["nutrition"]
+    run = plan.get("run") or {}
 
     wk = t["weekly_kg"]
     if wk <= -0.05:
@@ -87,41 +148,128 @@ def plan_summary(rec: dict) -> dict:
     else:
         pace = "คงน้ำหนัก"
 
+    legend = "🏋️ เวท   😴 พัก" if not run else "🏋️ เวท   🏃 วิ่ง/เดิน   😴 พัก"
+
     body = [
-        _t("🎯 แผนของคุณพร้อมแล้ว!", weight="bold", size="lg", color=DARK),
-        _t(f"{GOAL_TEXT[p['goal']]} · {pace}", size="sm", color=GREEN, weight="bold"),
-        {"type": "separator", "margin": "md"},
-        _t("🍽 ต่อวัน", size="sm", weight="bold", color=DARK, margin="md"),
-        {"type": "box", "layout": "horizontal", "spacing": "sm", "contents": [
-            _macro("kcal", f"{t['kcal']:,}"),
-            _macro("โปรตีน", f"{t['protein_g']} g"),
-            _macro("คาร์บ", f"{t['carbs_g']} g"),
-            _macro("ไขมัน", f"{t['fat_g']} g"),
+        # พลังงานต่อวัน
+        _t("🍽 พลังงานต่อวัน", size="sm", weight="bold", color=DARK),
+        {"type": "box", "layout": "baseline", "spacing": "sm", "margin": "sm", "contents": [
+            _t(f"{t['kcal']:,}", size="4xl", weight="bold", color=GREEN_DARK, flex=0),
+            _t("kcal", size="md", color=MUTED, flex=0),
         ]},
-        {"type": "separator", "margin": "md"},
-        _t("🏋️ ออกกำลังกาย", size="sm", weight="bold", color=DARK, margin="md"),
-        _row("โปรแกรม", f"{plan['split']}"),
-        _row("วัน", " / ".join(plan["weekdays"])),
-        _row("ที่", PLACE_TEXT[p["place"]]),
-        _row("การ์ดเช้า", f"{p['notify_hour']:02d}:00 น."),
+        _macro_bar(t),
+        {"type": "box", "layout": "horizontal", "margin": "md", "contents": [
+            _macro_block("โปรตีน", t["protein_g"], MACRO_COLORS["protein"]),
+            _macro_block("คาร์บ", t["carbs_g"], MACRO_COLORS["carbs"]),
+            _macro_block("ไขมัน", t["fat_g"], MACRO_COLORS["fat"]),
+        ]},
+        {"type": "separator", "margin": "xl"},
+        # ตารางสัปดาห์
+        _section("📅 ตารางสัปดาห์นี้"),
+        _week_strip(plan["weekdays"], run.get("days", [])),
+        _t(legend, size="xxs", color=MUTED, margin="sm", align="center"),
+        {"type": "box", "layout": "vertical", "margin": "lg", "spacing": "sm", "contents": [
+            _row("โปรแกรมเวท", plan["split"]),
+            _row("ที่", PLACE_TEXT[p["place"]]),
+            _row("การ์ดเช้า", f"{p['notify_hour']:02d}:00 น."),
+        ]},
     ]
     for note in t.get("notes", []):
-        body.append(_t(f"ℹ️ {note}", size="xxs", color=MUTED, margin="sm"))
+        body.append(_t(f"ℹ️ {note}", size="xxs", color=MUTED, margin="md"))
     body.append(_t("ตัวเลขเป็นค่าประมาณ ระบบจะปรับให้ตามผลจริงทุกสัปดาห์",
-                   size="xxs", color=MUTED, margin="md"))
+                   size="xxs", color=MUTED, margin="lg"))
 
     return {
         "type": "flex", "altText": f"แผนของคุณ: {t['kcal']:,} kcal · โปรตีน {t['protein_g']} g",
         "contents": {
-            "type": "bubble",
-            "body": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": body},
-            "footer": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": [
-                {"type": "button", "style": "primary", "color": GREEN,
+            "type": "bubble", "size": "giga",
+            "header": {"type": "box", "layout": "vertical", "backgroundColor": GREEN_DARK,
+                       "paddingAll": "20px", "spacing": "sm", "contents": [
+                           _t("แผนของคุณพร้อมแล้ว 🎯", size="xl", weight="bold", color="#FFFFFF"),
+                           {"type": "box", "layout": "horizontal", "spacing": "sm", "contents": [
+                               {"type": "box", "layout": "vertical", "flex": 0, "backgroundColor": GREEN,
+                                "cornerRadius": "12px", "paddingStart": "10px", "paddingEnd": "10px",
+                                "paddingTop": "2px", "paddingBottom": "2px",
+                                "contents": [_t(GOAL_TEXT[p["goal"]], size="xs", color="#FFFFFF", weight="bold")]},
+                               _t(pace, size="xs", color=GREEN_LIGHT, gravity="center"),
+                           ]},
+                       ]},
+            "body": {"type": "box", "layout": "vertical", "paddingAll": "20px", "contents": body},
+            "footer": {"type": "box", "layout": "vertical", "spacing": "sm", "paddingAll": "16px", "contents": [
+                {"type": "button", "style": "primary", "color": GREEN, "height": "md",
                  "action": {"type": "postback", "label": "เริ่มเลย 💪",
                             "data": "ob=start", "displayText": "เริ่มเลย"}},
-                {"type": "button", "style": "secondary",
+                {"type": "button", "style": "link", "height": "sm", "color": MUTED,
                  "action": {"type": "postback", "label": "แก้ไขแผน (ตอบใหม่)",
                             "data": "ob=restart", "displayText": "แก้ไขแผน"}},
+            ]},
+        },
+    }
+
+
+def run_card(rec: dict) -> dict:
+    import running  # noqa: PLC0415
+
+    run = rec["plan"]["run"]
+    week = run["week"]
+    ses = running.session(week)
+    week_label = "สัปดาห์เริ่มต้น" if week == 0 else f"สัปดาห์ที่ {week} จาก {running.LAST_WEEK}"
+
+    steps = [
+        ("1", "วอร์มอัป", "เดินเร็ว 5 นาที"),
+        ("2", "ช่วงหลัก", ses["title"]),
+        ("3", "คูลดาวน์", "เดินช้าๆ 5 นาที + ยืดเหยียด"),
+    ]
+    step_rows = []
+    for num, name, text in steps:
+        step_rows.append({"type": "box", "layout": "horizontal", "spacing": "md", "contents": [
+            {"type": "box", "layout": "vertical", "width": "24px", "height": "24px", "flex": 0,
+             "cornerRadius": "12px", "backgroundColor": ORANGE if num == "2" else GRAY,
+             "justifyContent": "center",
+             "contents": [_t(num, size="xs", weight="bold", align="center",
+                             color="#FFFFFF" if num == "2" else MUTED)]},
+            {"type": "box", "layout": "vertical", "contents": [
+                _t(name, size="xxs", color=MUTED),
+                _t(text, size="sm", weight="bold" if num == "2" else "regular", color=DARK),
+            ]},
+        ]})
+
+    body = [
+        _t("ครั้งนี้ทำแบบนี้", size="sm", weight="bold", color=DARK),
+        {"type": "box", "layout": "vertical", "backgroundColor": ORANGE_LIGHT, "cornerRadius": "12px",
+         "paddingAll": "14px", "margin": "md", "contents": [
+             _t(ses["title"], size="lg", weight="bold", color=ORANGE),
+             _t(ses["detail"], size="xs", color=MUTED, margin="xs"),
+         ]},
+        {"type": "box", "layout": "vertical", "spacing": "md", "margin": "lg", "contents": step_rows},
+        {"type": "separator", "margin": "xl"},
+        _section("📅 วันวิ่ง/เดิน"),
+        _t("  ·  ".join(run["days"]) + f"  (สัปดาห์ละ {len(run['days'])} ครั้ง)",
+           size="md", weight="bold", color=DARK, margin="sm"),
+        _section("💡 ง่ายๆ แค่นี้"),
+        _t("• ความเร็วแค่ \"พอพูดเป็นประโยคได้\" ไม่ต้องเร็ว\n"
+           "• ทำครบทุกครั้งในสัปดาห์ + รู้สึกไหว → ขึ้นสัปดาห์ถัดไป\n"
+           "• ยังเหนื่อยมาก → ทำสัปดาห์เดิมซ้ำได้\n"
+           "• เจ็บข้อ เจ็บหน้าอก หน้ามืด → หยุดทันที",
+           size="xs", color=DARK, margin="sm"),
+    ]
+    if run.get("reason"):
+        body.append(_t(f"ℹ️ {run['reason']}", size="xxs", color=MUTED, margin="md"))
+
+    return {
+        "type": "flex", "altText": f"โปรแกรมวิ่ง: {ses['title']}",
+        "contents": {
+            "type": "bubble", "size": "giga",
+            "header": {"type": "box", "layout": "vertical", "backgroundColor": ORANGE,
+                       "paddingAll": "20px", "spacing": "xs", "contents": [
+                           _t("🏃 โปรแกรมวิ่งลดไขมัน", size="xl", weight="bold", color="#FFFFFF"),
+                           _t(f"{week_label} · ครั้งละ ~30 นาที", size="xs", color=ORANGE_LIGHT),
+                       ]},
+            "body": {"type": "box", "layout": "vertical", "paddingAll": "20px", "contents": body},
+            "footer": {"type": "box", "layout": "vertical", "paddingAll": "16px", "contents": [
+                {"type": "button", "style": "secondary", "height": "sm",
+                 "action": {"type": "postback", "label": "ดูโปรแกรมทั้ง 8 สัปดาห์",
+                            "data": "run=all", "displayText": "ดูโปรแกรมวิ่งทั้งหมด"}},
             ]},
         },
     }
