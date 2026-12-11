@@ -29,7 +29,9 @@ from fastapi import FastAPI, Header, HTTPException, Request
 load_dotenv("token.env")
 
 import cards  # noqa: E402
+import coach  # noqa: E402
 import daylog  # noqa: E402
+import exercises  # noqa: E402
 import onboarding  # noqa: E402  (โหลด env ก่อน เพราะ store อ่าน env ตอน import)
 import report  # noqa: E402
 import running  # noqa: E402
@@ -42,6 +44,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 HELP_TEXT = (
     "📖 วิธีใช้ Cool Trainer\n"
+    "• \"เวทวันนี้\" → ท่าวันนี้ เซ็ต × ครั้ง + วิดีโอวิธีเล่น\n"
     "• \"รายงาน\" → สรุปวันนี้: กินไปเท่าไร เหลือเท่าไร เล่นอะไร\n"
     "• \"กิน ข้าวมันไก่ 600\" → บันทึกอาหาร (ใส่ p30 = โปรตีน 30 g)\n"
     "• \"ลบอาหารล่าสุด\" → ลบรายการที่บันทึกผิด\n"
@@ -49,7 +52,8 @@ HELP_TEXT = (
     "• \"โปรแกรมวิ่ง\" → ดูโปรแกรมวิ่งลดไขมัน (เป้าหมายลดน้ำหนัก)\n"
     "• \"เริ่มใหม่\" → ตอบคำถามตั้งค่าใหม่\n"
     "• \"ลบข้อมูล\" → ลบข้อมูลของคุณทั้งหมด\n"
-    "\n🔜 กำลังมา: การ์ดเช้าอัตโนมัติ, ถ่ายรูปอาหาร, บันทึกเวท, ถามโค้ช AI"
+    "• พิมพ์ถามโค้ชได้เลย เช่น \"เบนช์เพรสเล่นยังไง\" \"เครื่องไม่ว่างเล่นอะไรแทน\"\n"
+    "\n🔜 กำลังมา: การ์ดเช้าอัตโนมัติ, ถ่ายรูปอาหาร, บันทึกน้ำหนักแต่ละเซ็ต"
 )
 
 app = FastAPI()
@@ -59,6 +63,15 @@ app = FastAPI()
 def verify_signature(body: bytes, signature: str) -> bool:
     mac = hmac.new(SECRET.encode(), body, hashlib.sha256).digest()
     return hmac.compare_digest(base64.b64encode(mac).decode(), signature or "")
+
+
+def show_loading(user_id: str, seconds: int = 30) -> None:
+    """จุดๆๆ กำลังพิมพ์ ระหว่างรอ AI"""
+    try:
+        requests.post(f"{API}/chat/loading/start", headers=AUTH,
+                      json={"chatId": user_id, "loadingSeconds": seconds}, timeout=5)
+    except Exception:
+        pass
 
 
 def send(reply_token: str, to: str, messages: list[dict]) -> None:
@@ -113,6 +126,11 @@ def on_text(user_id: str, text: str) -> list[dict]:
         return run_program(user_id)
     if t in ("รายงาน", "สรุป", "วันนี้", "รายงานวันนี้"):
         return daily_report(user_id)
+    if t in ("เวทวันนี้", "ท่าวันนี้", "วันนี้เล่นอะไร", "ตารางเวท", "เวท", "เล่นอะไรดี"):
+        return workout_today(user_id)
+    if t in ("ล้างแชต", "เริ่มคุยใหม่"):
+        coach.clear_history(user_id)
+        return [text_msg("ล้างบทสนทนากับโค้ชแล้วครับ ถามเรื่องใหม่ได้เลย")]
     if t in ("ลบอาหารล่าสุด", "ลบอาหาร", "ยกเลิกอาหาร"):
         return undo_food(user_id)
     food = daylog.parse_food(t)
@@ -123,9 +141,61 @@ def on_text(user_id: str, text: str) -> list[dict]:
     if out is not None:
         return out
 
-    # onboarding เสร็จแล้ว → ฟีเจอร์ถัดไป (ยังไม่ทำ)
-    return [text_msg("ได้รับข้อความแล้วครับ 🙌\n"
-                     "ระบบถามโค้ช AI กำลังพัฒนาอยู่ พิมพ์ \"วิธีใช้\" เพื่อดูคำสั่งที่ใช้ได้ตอนนี้")]
+    # onboarding เสร็จแล้ว → ถามโค้ช AI
+    return ask_coach(user_id, t)
+
+
+QUICK_AFTER_COACH = {"items": [
+    {"type": "action", "action": {"type": "message", "label": "📋 เวทวันนี้", "text": "เวทวันนี้"}},
+    {"type": "action", "action": {"type": "message", "label": "📊 รายงาน", "text": "รายงาน"}},
+    {"type": "action", "action": {"type": "message", "label": "🔄 ท่าทดแทน", "text": "เครื่องไม่ว่าง มีท่าไหนเล่นแทนได้บ้าง"}},
+]}
+
+
+def ask_coach(user_id: str, question: str) -> list[dict]:
+    rec = _ready(user_id)
+    if not rec:
+        return onboarding.current(user_id)
+    show_loading(user_id)
+    text, vids = coach.answer(user_id, rec, question)
+    msgs: list[dict] = [{"type": "text", "text": text}]
+    if vids:
+        msgs.append(cards.video_buttons(vids))
+    msgs[-1]["quickReply"] = QUICK_AFTER_COACH
+    return msgs
+
+
+def workout_today(user_id: str) -> list[dict]:
+    rec = _ready(user_id)
+    if not rec:
+        return [text_msg("ตั้งค่าแผนให้เสร็จก่อนนะครับ 🙏")] + onboarding.current(user_id)
+    log = daylog.get(user_id)
+    ses = report.today_session(rec)
+    if ses:
+        started, done = bool(log.get("workout_started")), bool(log.get("workout_done"))
+        card = cards.workout_card(ses, done=done, show_done_button=started)
+        if started or done:
+            return [card]
+        return [card, {"type": "text", "text": "พร้อมเมื่อไรกด ▶️ เริ่มเล่นเวท ได้เลย 💪",
+                       "quickReply": {"items": [{"type": "action", "action": {
+                           "type": "postback", "label": "▶️ เริ่มเล่นเวท", "data": "rep=start",
+                           "displayText": "เริ่มเล่นเวท"}}]}}]
+    dtype = report.day_type(rec["plan"], daylog.thai_day(daylog.today()))
+    if dtype == "run":
+        return [text_msg("วันนี้เป็นวันวิ่งครับ 🏃 ไม่มีเวท"), cards.run_card(rec)]
+    nxt = next_weight_day(rec)
+    return [text_msg(f"วันนี้เป็นวันพักครับ 😴 พักให้กล้ามเนื้อฟื้นตัว\nเวทครั้งถัดไป: {nxt}")]
+
+
+def next_weight_day(rec: dict) -> str:
+    import datetime as _dt  # noqa: PLC0415
+    today = daylog.today()
+    for i in range(1, 8):
+        d = today + _dt.timedelta(days=i)
+        key = exercises.session_for_day(rec["plan"], daylog.thai_day(d))
+        if key:
+            return f"{daylog.thai_date(d)} ({exercises.SESSIONS[key]['name']})"
+    return "-"
 
 
 def _ready(user_id: str) -> dict | None:
@@ -195,6 +265,19 @@ def on_postback(user_id: str, data: str) -> list[dict]:
         action = q["rep"][0]
         if action == "food":
             return [text_msg(report.FOOD_HELP)]
+        if action == "start":
+            rec = _ready(user_id)
+            if not rec:
+                return onboarding.current(user_id)
+            dtype = report.day_type(rec["plan"], daylog.thai_day(daylog.today()))
+            if dtype == "rest":
+                return [text_msg("วันนี้เป็นวันพักครับ 😴 พักให้เต็มที่ พรุ่งนี้ค่อยลุย")]
+            log = daylog.set_workout_started(user_id)
+            if dtype == "weights":
+                ses = report.today_session(rec)
+                return [text_msg("ลุยเลย! 🔥 วอร์มอัปก่อน แล้วเล่นตามการ์ดนี้ แตะที่ท่าเพื่อดูวิดีโอ"),
+                        cards.workout_card(ses, done=bool(log.get("workout_done")))]
+            return [text_msg("ลุยเลย! 🏃 เล่นเสร็จแล้วกลับมากด ✅ ในรายงานนะครับ"), cards.run_card(rec)]
         if action == "done":
             rec = _ready(user_id)
             if not rec:
@@ -288,7 +371,9 @@ def validate_cards():
     out = {}
     for name, msg in [("consent", cards.consent()), ("plan_summary", cards.plan_summary(sample)),
                       ("run_card", cards.run_card(sample)),
-                      ("report", report.report_card(sample, "U_validate_sample"))]:
+                      ("report", report.report_card(sample, "U_validate_sample")),
+                      ("workout", cards.workout_card(exercises.build_session("push", sample["profile"]))),
+                      ("video_buttons", cards.video_buttons(["bb_bench", "pushup"]))]:
         r = requests.post(f"{API}/message/validate/reply", headers=AUTH,
                           json={"messages": [msg]}, timeout=10)
         out[name] = "ok" if r.status_code == 200 else r.json()

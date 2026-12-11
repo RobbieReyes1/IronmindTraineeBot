@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import cards
 import daylog
+import exercises
 import running
 
 RED = cards.DAY_WEIGHT
@@ -20,6 +21,11 @@ OK = "#16A34A"
 _t = cards._t
 
 PROTEIN_PER_100G_CHICKEN = 31  # อกไก่ 100 g ≈ โปรตีน 31 g
+
+
+def today_session(rec: dict) -> dict | None:
+    key = exercises.session_for_day(rec["plan"], daylog.thai_day(daylog.today()))
+    return exercises.build_session(key, rec["profile"]) if key else None
 
 
 def day_type(plan: dict, day: str) -> str:
@@ -41,12 +47,18 @@ def _bar(value: int, target: int, color: str) -> dict:
 def _workout_section(rec: dict, dtype: str, log: dict) -> list[dict]:
     plan = rec["plan"]
     done = log.get("workout_done")
-    status = _t("✅ เสร็จแล้ว" if done else "⏳ ยังไม่ได้เล่น", size="xs", weight="bold",
-                color=OK if done else MUTED, align="end", flex=0)
+    if done:
+        status_text, status_color = "✅ เสร็จแล้ว", OK
+    elif log.get("workout_started"):
+        status_text, status_color = "🔥 กำลังเล่น", RED
+    else:
+        status_text, status_color = "⏳ ยังไม่เริ่ม", MUTED
+    status = _t(status_text, size="xs", weight="bold", color=status_color, align="end", flex=0)
 
     if dtype == "weights":
-        color, icon, title = RED, "🏋️", f"เวท · {plan['split']}"
-        detail = "ตารางท่าและน้ำหนักแต่ละท่า กำลังจะมาเร็วๆ นี้"
+        ses = today_session(rec)
+        color, icon, title = RED, "🏋️", f"เวท · {ses['name']}"
+        detail = f"{ses['th']} · {len(ses['items'])} ท่า · ~{ses['minutes']} นาที"
     elif dtype == "run":
         ses = running.session(plan["run"]["week"])
         color, icon, title = BLUE, "🏃", ses["title"]
@@ -148,7 +160,8 @@ def report_card(rec: dict, user_id: str) -> dict:
     elif eaten == 0:
         tips.append("เริ่มบันทึกมื้อแรกได้เลย ยิ่งบันทึกครบ รายงานยิ่งแม่น")
     if dtype != "rest" and not log.get("workout_done"):
-        tips.append("เล่นเสร็จแล้วกด ✅ ด้านล่าง เพื่อนับความต่อเนื่อง")
+        tips.append("กด ▶️ เริ่ม เพื่อดูท่าวันนี้ เล่นเสร็จกด ✅ เพื่อนับความต่อเนื่อง"
+                    if not log.get("workout_started") else "เล่นเสร็จแล้วกด ✅ ด้านล่าง เพื่อนับความต่อเนื่อง")
 
     body = [
         # แคลอรี่
@@ -186,17 +199,20 @@ def report_card(rec: dict, user_id: str) -> dict:
                      "cornerRadius": "12px", "backgroundColor": "#F3F4F6", "spacing": "xs",
                      "contents": [_t("💡 " + tip, size="xs", color=DARK) for tip in tips]})
 
-    footer = [
-        {"type": "button", "style": "primary", "color": cards.GREEN, "height": "sm",
-         "action": {"type": "postback", "label": "🍽 บันทึกอาหาร",
-                    "data": "rep=food", "displayText": "บันทึกอาหาร"}},
-    ]
+    footer = []
     if dtype != "rest" and not log.get("workout_done"):
-        label = "✅ เล่นเวทเสร็จแล้ว" if dtype == "weights" else "✅ วิ่งเสร็จแล้ว"
-        footer.append({"type": "button", "style": "primary", "height": "sm",
-                       "color": RED if dtype == "weights" else BLUE,
-                       "action": {"type": "postback", "label": label,
-                                  "data": f"rep=done&type={dtype}", "displayText": label}})
+        word = "เล่นเวท" if dtype == "weights" else "วิ่ง"
+        if log.get("workout_started"):
+            footer.append({"type": "button", "style": "primary", "height": "sm", "color": cards.GREEN,
+                           "action": {"type": "postback", "label": f"✅ {word}เสร็จแล้ว",
+                                      "data": "rep=done", "displayText": f"{word}เสร็จแล้ว"}})
+        else:
+            footer.append({"type": "button", "style": "secondary", "height": "sm",
+                           "action": {"type": "postback", "label": f"▶️ เริ่ม{word}",
+                                      "data": "rep=start", "displayText": f"เริ่ม{word}"}})
+    footer.append({"type": "button", "style": "secondary", "height": "sm",
+                   "action": {"type": "postback", "label": "🍽 บันทึกอาหาร",
+                              "data": "rep=food", "displayText": "บันทึกอาหาร"}})
 
     return {
         "type": "flex", "altText": f"รายงานวันนี้: กินแล้ว {eaten:,}/{target_kcal:,} kcal",

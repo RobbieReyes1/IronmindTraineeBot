@@ -273,3 +273,77 @@ def run_card(rec: dict) -> dict:
             ]},
         },
     }
+
+
+def workout_card(session: dict, done: bool = False, show_done_button: bool = True) -> dict:
+    """การ์ดเวทวันนี้: ท่า เซ็ต×ครั้ง พัก + ปุ่มดูวิดีโอแต่ละท่า"""
+    import exercises  # noqa: PLC0415
+
+    rows = []
+    for i, it in enumerate(session["items"], 1):
+        rows.append({"type": "box", "layout": "horizontal", "spacing": "md", "paddingAll": "10px",
+                     "cornerRadius": "10px", "backgroundColor": "#F9FAFB",
+                     "action": {"type": "uri", "label": "วิธีเล่น", "uri": it["video"]},
+                     "contents": [
+                         {"type": "box", "layout": "vertical", "width": "26px", "height": "26px", "flex": 0,
+                          "cornerRadius": "13px", "backgroundColor": DAY_WEIGHT, "justifyContent": "center",
+                          "contents": [_t(str(i), size="xs", weight="bold", color="#FFFFFF", align="center")]},
+                         {"type": "box", "layout": "vertical", "flex": 1, "contents": [
+                             _t(it["th"], size="sm", weight="bold", color=DARK),
+                             _t(f"{it['en']} · {it['muscle']}", size="xxs", color=MUTED),
+                             {"type": "box", "layout": "horizontal", "spacing": "sm", "margin": "sm", "contents": [
+                                 _t(f"{it['sets']} เซ็ต × {it['reps']}", size="xs", weight="bold",
+                                    color=DAY_WEIGHT, flex=0),
+                                 _t(f"พัก {it['rest']}", size="xxs", color=MUTED, flex=0, gravity="center"),
+                             ]},
+                         ]},
+                         _t("▶️", size="lg", flex=0, gravity="center"),
+                     ]})
+
+    body = [
+        _t(exercises.warmup_text(session["key"]), size="xs", color=MUTED, wrap=True),
+        {"type": "box", "layout": "vertical", "spacing": "sm", "margin": "lg", "contents": rows},
+        _t("แตะที่ท่าเพื่อดูวิดีโอวิธีเล่น", size="xxs", color=MUTED, align="center", margin="md"),
+        {"type": "box", "layout": "vertical", "margin": "lg", "paddingAll": "12px", "cornerRadius": "12px",
+         "backgroundColor": "#F3F4F6", "spacing": "xs", "contents": [
+             _t("💡 เลือกน้ำหนักที่ทำครบทุกครั้ง โดยยังเหลือแรงอีก 1–2 ครั้ง", size="xs", color=DARK),
+             _t("💡 ทำได้ครบเลขบนสุดทุกเซ็ต → ครั้งหน้าเพิ่มน้ำหนักนิดหน่อย", size="xs", color=DARK),
+             _t("💬 สงสัยท่าไหน พิมพ์ถามโค้ชได้เลย เช่น \"เบนช์เพรสเล่นยังไง\"", size="xs", color=DARK),
+         ]},
+    ]
+    footer = []
+    if done:
+        footer.append(_t("✅ วันนี้เล่นเสร็จแล้ว เก่งมาก!", size="sm", weight="bold", color=GREEN, align="center"))
+    elif show_done_button:
+        footer.append({"type": "button", "style": "primary", "color": GREEN, "height": "sm",
+                       "action": {"type": "postback", "label": "✅ เล่นเวทเสร็จแล้ว",
+                                  "data": "rep=done", "displayText": "เล่นเวทเสร็จแล้ว"}})
+    card = {
+        "type": "bubble", "size": "giga",
+        "header": {"type": "box", "layout": "vertical", "backgroundColor": DAY_WEIGHT,
+                   "paddingAll": "20px", "spacing": "xs", "contents": [
+                       _t(f"🏋️ {session['name']}", size="xl", weight="bold", color="#FFFFFF"),
+                       _t(f"{session['th']} · {len(session['items'])} ท่า · ~{session['minutes']} นาที",
+                          size="xs", color="#FEE2E2"),
+                   ]},
+        "body": {"type": "box", "layout": "vertical", "paddingAll": "20px", "contents": body},
+    }
+    if footer:
+        card["footer"] = {"type": "box", "layout": "vertical", "paddingAll": "16px", "contents": footer}
+    return {"type": "flex", "altText": f"เวทวันนี้: {session['name']}", "contents": card}
+
+
+def video_buttons(ex_ids: list[str]) -> dict:
+    """การ์ดเล็กปุ่มวิดีโอ ใช้แนบท้ายคำตอบของโค้ช"""
+    import exercises  # noqa: PLC0415
+
+    return {
+        "type": "flex", "altText": "วิดีโอวิธีเล่น",
+        "contents": {"type": "bubble", "size": "kilo", "body": {
+            "type": "box", "layout": "vertical", "spacing": "sm", "paddingAll": "14px", "contents": [
+                _t("🎬 วิดีโอวิธีเล่น", size="sm", weight="bold", color=DARK),
+                *[{"type": "button", "style": "secondary", "height": "sm",
+                   "action": {"type": "uri", "label": f"▶️ {exercises.EX[i]['th']}"[:20],
+                              "uri": exercises.video_url(i)}} for i in ex_ids],
+            ]}},
+    }

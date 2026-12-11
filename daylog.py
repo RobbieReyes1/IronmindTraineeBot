@@ -112,6 +112,21 @@ def undo_food(user_id: str) -> tuple[dict | None, dict]:
 
 
 # ---------- ออกกำลังกาย ----------
+def set_workout_started(user_id: str) -> dict:
+    log = get(user_id)
+    log["workout_started"] = True
+    save(user_id, log)
+    return log
+
+
+def bump_ai(user_id: str) -> int:
+    """นับจำนวนคำถาม AI วันนี้ คืนจำนวนหลังนับ"""
+    log = get(user_id)
+    log["ai_count"] = int(log.get("ai_count", 0)) + 1
+    save(user_id, log)
+    return log["ai_count"]
+
+
 def set_workout_done(user_id: str, done_type: str) -> dict:
     log = get(user_id)
     log["workout_done"] = True
