@@ -29,7 +29,9 @@ from fastapi import FastAPI, Header, HTTPException, Request
 load_dotenv("token.env")
 
 import cards  # noqa: E402
+import daylog  # noqa: E402
 import onboarding  # noqa: E402  (โหลด env ก่อน เพราะ store อ่าน env ตอน import)
+import report  # noqa: E402
 import running  # noqa: E402
 import store  # noqa: E402
 
@@ -40,11 +42,14 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 HELP_TEXT = (
     "📖 วิธีใช้ Cool Trainer\n"
+    "• \"รายงาน\" → สรุปวันนี้: กินไปเท่าไร เหลือเท่าไร เล่นอะไร\n"
+    "• \"กิน ข้าวมันไก่ 600\" → บันทึกอาหาร (ใส่ p30 = โปรตีน 30 g)\n"
+    "• \"ลบอาหารล่าสุด\" → ลบรายการที่บันทึกผิด\n"
     "• \"แผนของฉัน\" → ดูเป้าแคล/โปรตีน และโปรแกรม\n"
     "• \"โปรแกรมวิ่ง\" → ดูโปรแกรมวิ่งลดไขมัน (เป้าหมายลดน้ำหนัก)\n"
     "• \"เริ่มใหม่\" → ตอบคำถามตั้งค่าใหม่\n"
     "• \"ลบข้อมูล\" → ลบข้อมูลของคุณทั้งหมด\n"
-    "\n🔜 กำลังมา: การ์ดแผนรายวัน, ถ่ายรูปอาหาร, บันทึกเวท, ถามโค้ช AI"
+    "\n🔜 กำลังมา: การ์ดเช้าอัตโนมัติ, ถ่ายรูปอาหาร, บันทึกเวท, ถามโค้ช AI"
 )
 
 app = FastAPI()
@@ -106,6 +111,13 @@ def on_text(user_id: str, text: str) -> list[dict]:
         return onboarding.current(user_id)
     if t in ("โปรแกรมวิ่ง", "วิ่ง", "แผนวิ่ง"):
         return run_program(user_id)
+    if t in ("รายงาน", "สรุป", "วันนี้", "รายงานวันนี้"):
+        return daily_report(user_id)
+    if t in ("ลบอาหารล่าสุด", "ลบอาหาร", "ยกเลิกอาหาร"):
+        return undo_food(user_id)
+    food = daylog.parse_food(t)
+    if food is not None:
+        return log_food(user_id, food)
 
     out = onboarding.handle_text(user_id, t)
     if out is not None:
@@ -114,6 +126,52 @@ def on_text(user_id: str, text: str) -> list[dict]:
     # onboarding เสร็จแล้ว → ฟีเจอร์ถัดไป (ยังไม่ทำ)
     return [text_msg("ได้รับข้อความแล้วครับ 🙌\n"
                      "ระบบถามโค้ช AI กำลังพัฒนาอยู่ พิมพ์ \"วิธีใช้\" เพื่อดูคำสั่งที่ใช้ได้ตอนนี้")]
+
+
+def _ready(user_id: str) -> dict | None:
+    rec = store.get(user_id)
+    return rec if rec and rec.get("onboarded") else None
+
+
+def daily_report(user_id: str) -> list[dict]:
+    rec = _ready(user_id)
+    if not rec:
+        return [text_msg("ตั้งค่าแผนให้เสร็จก่อนนะครับ 🙏")] + onboarding.current(user_id)
+    return [report.report_card(rec, user_id)]
+
+
+def log_food(user_id: str, food: dict) -> list[dict]:
+    rec = _ready(user_id)
+    if not rec:
+        return [text_msg("ตั้งค่าแผนให้เสร็จก่อนนะครับ 🙏")] + onboarding.current(user_id)
+    if not food.get("kcal"):
+        return [text_msg("ใส่จำนวนแคลด้วยนะครับ เช่น  กิน ข้าวมันไก่ 600\n"
+                         "(ระบบถ่ายรูปให้ AI ประเมินแคล กำลังมาเร็วๆ นี้)")]
+    log = daylog.add_food(user_id, food)
+    eaten, protein = daylog.totals(log)
+    t = rec["plan"]["nutrition"]
+    remain = t["kcal"] - eaten
+    left = f"เหลืออีก {remain:,} kcal" if remain >= 0 else f"เกินเป้า {-remain:,} kcal"
+    p_txt = f" · โปรตีน +{food['protein']} g" if food.get("protein") else ""
+    return [{"type": "text",
+             "text": (f"✅ บันทึก {food['name']} {food['kcal']:,} kcal{p_txt}\n"
+                      f"วันนี้กินแล้ว {eaten:,} / {t['kcal']:,} kcal → {left}\n"
+                      f"โปรตีน {protein} / {t['protein_g']} g"),
+             "quickReply": {"items": [
+                 {"type": "action", "action": {"type": "message", "label": "📊 รายงาน", "text": "รายงาน"}},
+                 {"type": "action", "action": {"type": "message", "label": "↩️ ลบรายการนี้",
+                                               "text": "ลบอาหารล่าสุด"}},
+             ]}}]
+
+
+def undo_food(user_id: str) -> list[dict]:
+    if not _ready(user_id):
+        return [text_msg("ตั้งค่าแผนให้เสร็จก่อนนะครับ 🙏")]
+    removed, log = daylog.undo_food(user_id)
+    if not removed:
+        return [text_msg("วันนี้ยังไม่มีรายการอาหารให้ลบครับ")]
+    eaten, _ = daylog.totals(log)
+    return [text_msg(f"↩️ ลบ {removed['name']} {removed['kcal']:,} kcal แล้ว\nวันนี้กินแล้ว {eaten:,} kcal")]
 
 
 def run_program(user_id: str, full: bool = False) -> list[dict]:
@@ -133,6 +191,20 @@ def on_postback(user_id: str, data: str) -> list[dict]:
     q = parse_qs(data)
     if "run" in q:
         return run_program(user_id, full=q["run"][0] == "all")
+    if "rep" in q:
+        action = q["rep"][0]
+        if action == "food":
+            return [text_msg(report.FOOD_HELP)]
+        if action == "done":
+            rec = _ready(user_id)
+            if not rec:
+                return onboarding.current(user_id)
+            dtype = report.day_type(rec["plan"], daylog.thai_day(daylog.today()))
+            if dtype == "rest":
+                return [text_msg("วันนี้เป็นวันพักครับ 😴 พักให้เต็มที่ พรุ่งนี้ค่อยลุย")]
+            daylog.set_workout_done(user_id, dtype)
+            word = "เล่นเวท" if dtype == "weights" else "วิ่ง"
+            return [text_msg(f"เยี่ยมมาก! 🎉 บันทึกว่า{word}เสร็จแล้ว"), report.report_card(rec, user_id)]
     if "del" in q:
         if q["del"][0] == "yes":
             store.delete(user_id)
@@ -215,7 +287,8 @@ def validate_cards():
                       "run": running.build_plan(sample["profile"], ["จ", "พ", "ศ"], t["bmi"])}
     out = {}
     for name, msg in [("consent", cards.consent()), ("plan_summary", cards.plan_summary(sample)),
-                      ("run_card", cards.run_card(sample))]:
+                      ("run_card", cards.run_card(sample)),
+                      ("report", report.report_card(sample, "U_validate_sample"))]:
         r = requests.post(f"{API}/message/validate/reply", headers=AUTH,
                           json={"messages": [msg]}, timeout=10)
         out[name] = "ok" if r.status_code == 200 else r.json()

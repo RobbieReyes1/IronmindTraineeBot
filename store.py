@@ -77,3 +77,43 @@ def delete(user_id: str) -> bool:
 def new_user() -> dict:
     return {"step": "consent", "profile": {}, "plan": None,
             "onboarded": False, "created": time.time()}
+
+
+# ---------- key-value ทั่วไป (บันทึกรายวัน ฯลฯ) ----------
+KV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kv.json")
+
+
+def _kv_load() -> dict:
+    try:
+        with open(KV_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def kv_get(key: str) -> str | None:
+    if USE_REDIS:
+        return _redis("GET", key)
+    return _kv_load().get(key)
+
+
+def kv_mget(keys: list[str]) -> list[str | None]:
+    if not keys:
+        return []
+    if USE_REDIS:
+        return _redis("MGET", *keys) or [None] * len(keys)
+    data = _kv_load()
+    return [data.get(k) for k in keys]
+
+
+def kv_set(key: str, value: str, ttl: int | None = None) -> None:
+    if USE_REDIS:
+        if ttl:
+            _redis("SET", key, value, "EX", ttl)
+        else:
+            _redis("SET", key, value)
+        return
+    data = _kv_load()
+    data[key] = value
+    with open(KV_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
