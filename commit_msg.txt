@@ -1,0 +1,1 @@
+push_update.bat reads commit message from commit_msg.txt
