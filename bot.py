@@ -59,12 +59,15 @@ def send(reply_token: str, to: str, messages: list[dict]) -> None:
     r = requests.post(f"{API}/message/reply", headers=AUTH,
                       json={"replyToken": reply_token, "messages": messages}, timeout=15)
     if r.status_code == 200:
+        print(f"[reply] ok → {to[:8]}… ({len(messages)} ข้อความ)")
         return
     print(f"[reply] {r.status_code} {r.text} → ลอง push แทน")
     r = requests.post(f"{API}/message/push", headers=AUTH,
                       json={"to": to, "messages": messages}, timeout=15)
     if r.status_code != 200:
-        print(f"[push] {r.status_code} {r.text}")
+        print(f"[push] {r.status_code} {r.text} (to={to[:8]}…)")
+    else:
+        print(f"[push] ok → {to[:8]}…")
 
 
 def text_msg(text: str) -> dict:
@@ -134,6 +137,14 @@ def handle_event(ev: dict) -> None:
     user_id = src["userId"]
     token = ev.get("replyToken", "")
     etype = ev.get("type")
+    detail = ""
+    if etype == "message":
+        m = ev.get("message", {})
+        detail = m.get("type", "") + (f" '{m.get('text', '')[:30]}'" if m.get("type") == "text" else "")
+    elif etype == "postback":
+        detail = ev.get("postback", {}).get("data", "")
+    redelivery = ev.get("deliveryContext", {}).get("isRedelivery")
+    print(f"[event] {etype} {detail} user={user_id[:8]}… redelivery={redelivery}")
 
     if etype == "follow":
         msgs = onboarding.start(user_id)

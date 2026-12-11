@@ -1,1 +1,1 @@
-push_update.bat reads commit message from commit_msg.txt
+Add event logging to debug LINE replies
